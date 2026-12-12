@@ -29,6 +29,10 @@ tag(check::Val{true},f,x::AbstractArray{V}) where V = ForwardDiff.Tag(f, V)
 store_val!(r::Base.RefValue{T}, x::T) where {T} = (r[] = x)
 store_val!(r::Ptr{T}, x::T) where {T} = Base.unsafe_store!(r, x)
 
+struct Callable{F}
+    f::F
+end
+
 function evaluate_chunks!(f::F, (r,Δx,x), start, stop, ::ForwardDiff.Chunk{C}, check::Val{B}) where {F,C,B}
     Tag = tag(check, f, x)
     TagType = typeof(Tag)
@@ -62,8 +66,8 @@ function threaded_gradient!(f::F, Δx::AbstractArray, x::AbstractArray, ::Forwar
     N = length(x)
     d = cld_fast(N, C)
     r = Ref{eltype(Δx)}()
-    batch((d,min(d,Threads.nthreads())), r, Δx, x) do rΔxx,start,stop
-        evaluate_chunks!(f, rΔxx, start, stop, ForwardDiff.Chunk{C}(), check)
+    batch((d,min(d,Threads.nthreads())), Callable{F}(f), check, r, Δx, x) do (cf, check, r, Δx, x), start, stop
+        evaluate_chunks!(cf.f, (r, Δx, x), start, stop, ForwardDiff.Chunk{C}(), check)
     end
     r[]
 end
@@ -120,8 +124,8 @@ end
 function threaded_jacobian!(f::F, Δx::AbstractArray, x::AbstractArray, ::ForwardDiff.Chunk{C}, check = Val{false}()) where {F,C}
     N = length(x)
     d = cld_fast(N, C)
-    batch((d,min(d,Threads.nthreads())), Δx, x) do Δxx,start,stop
-        evaluate_jacobian_chunks!(f, Δxx, start, stop, ForwardDiff.Chunk{C}(), check)
+    batch((d,min(d,Threads.nthreads())), Callable{F}(f), check, Δx, x) do (cf, check, Δx, x), start, stop
+        evaluate_jacobian_chunks!(cf.f, (Δx, x), start, stop, ForwardDiff.Chunk{C}(), check)
     end
     return Δx
 end
@@ -179,8 +183,8 @@ end
 function threaded_jacobian!(f!::F, y::AbstractArray, Δx::AbstractArray, x::AbstractArray, ::ForwardDiff.Chunk{C},check = Val{false}()) where {F,C}
     N = length(x)
     d = cld_fast(N, C)
-    batch((d,min(d,Threads.nthreads())), y, Δx, x) do yΔxx,start,stop
-        evaluate_f_and_jacobian_chunks!(f!, yΔxx, start, stop, ForwardDiff.Chunk{C}(), check)
+    batch((d,min(d,Threads.nthreads())), Callable{F}(f!), check, y, Δx, x) do (cf, check, y, Δx, x), start, stop
+        evaluate_f_and_jacobian_chunks!(cf.f, (y, Δx, x), start, stop, ForwardDiff.Chunk{C}(), check)
     end
     Δx
 end

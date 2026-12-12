@@ -20,13 +20,22 @@ jobs:
         arch:
           - x86
           - x64
+        include:
+          - version: '1'
+            os: macos-latest
+            threads: '5'
+            arch: aarch64
+          - version: '~1.10.0-0'
+            os: macos-latest
+            threads: '5'
+            arch: aarch64
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
       - uses: julia-actions/setup-julia@v3
         with:
           version: ${{ matrix.version }}
           arch: ${{ matrix.arch }}
-      - uses: actions/cache@v5
+      - uses: actions/cache@v6
         env:
           cache-name: cache-artifacts
         with:
@@ -41,7 +50,7 @@ jobs:
         env:
           JULIA_NUM_THREADS: ${{ matrix.threads }}
       - uses: julia-actions/julia-processcoverage@v1
-      - uses: codecov/codecov-action@v5
+      - uses: codecov/codecov-action@v7
         with:
           file: lcov.info
 
@@ -49,7 +58,7 @@ jobs:
   #   name: Documentation
   #   runs-on: ubuntu-latest
   #   steps:
-  #     - uses: actions/checkout@v6
+  #     - uses: actions/checkout@v7
   #     - uses: julia-actions/setup-julia@v3
   #       with:
   #         version: '1'

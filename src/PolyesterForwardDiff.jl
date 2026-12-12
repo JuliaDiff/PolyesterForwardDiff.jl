@@ -5,6 +5,15 @@ import ForwardDiff
 
 const DiffResult = ForwardDiff.DiffResults.DiffResult
 
+# ForwardDiff 1.4.4 split the zero-partials forms of `seed!` out under the name
+# `seed_zero_partials!`. On older versions the equivalent forms of `seed!` write through to
+# the end of the array rather than just the chunk, which is redundant but not incorrect.
+if isdefined(ForwardDiff, :seed_zero_partials!)
+    const seed_zero_partials! = ForwardDiff.seed_zero_partials!
+else
+    const seed_zero_partials! = ForwardDiff.seed!
+end
+
 function cld_fast(a::A,b::B) where {A,B}
     T = promote_type(A,B)
     cld_fast(a%T,b%T)
@@ -20,6 +29,10 @@ tag(check::Val{true},f,x::AbstractArray{V}) where V = ForwardDiff.Tag(f, V)
 store_val!(r::Base.RefValue{T}, x::T) where {T} = (r[] = x)
 store_val!(r::Ptr{T}, x::T) where {T} = Base.unsafe_store!(r, x)
 
+struct Callable{F}
+    f::F
+end
+
 function evaluate_chunks!(f::F, (r,Δx,x), start, stop, ::ForwardDiff.Chunk{C}, check::Val{B}) where {F,C,B}
     Tag = tag(check, f, x)
     TagType = typeof(Tag)
@@ -31,13 +44,13 @@ function evaluate_chunks!(f::F, (r,Δx,x), start, stop, ::ForwardDiff.Chunk{C}, 
 
     xdual = cfg.duals
     seeds = cfg.seeds
-    ForwardDiff.seed!(xdual, x)
+    seed_zero_partials!(xdual, x)
     for c ∈ start:stop
         i = (c-1) * C + 1
         ForwardDiff.seed!(xdual, x, i, seeds)
         ydual = f(xdual)
         ForwardDiff.extract_gradient_chunk!(TagType, Δx, ydual, i, C)
-        ForwardDiff.seed!(xdual, x, i)
+        seed_zero_partials!(xdual, x, i)
     end
     if is_last
         lastchunksize = C + N - last_stop*C
@@ -53,8 +66,8 @@ function threaded_gradient!(f::F, Δx::AbstractArray, x::AbstractArray, ::Forwar
     N = length(x)
     d = cld_fast(N, C)
     r = Ref{eltype(Δx)}()
-    batch((d,min(d,Threads.nthreads())), r, Δx, x) do rΔxx,start,stop
-        evaluate_chunks!(f, rΔxx, start, stop, ForwardDiff.Chunk{C}(), check)
+    batch((d,min(d,Threads.nthreads())), Callable{F}(f), check, r, Δx, x) do (cf, check, r, Δx, x), start, stop
+        evaluate_chunks!(cf.f, (r, Δx, x), start, stop, ForwardDiff.Chunk{C}(), check)
     end
     r[]
 end
@@ -73,7 +86,7 @@ function evaluate_jacobian_chunks!(f::F, (Δx,x), start, stop, ::ForwardDiff.Chu
 
     # seed work arrays
     xdual = cfg.duals
-    ForwardDiff.seed!(xdual, x)
+    seed_zero_partials!(xdual, x)
     seeds = cfg.seeds
 
     # handle intermediate chunks
@@ -88,7 +101,7 @@ function evaluate_jacobian_chunks!(f::F, (Δx,x), start, stop, ::ForwardDiff.Chu
         # extract part of the Jacobian
         Δx_reshaped = ForwardDiff.reshape_jacobian(Δx, ydual, xdual)
         ForwardDiff.extract_jacobian_chunk!(TagType, Δx_reshaped, ydual, i, C)
-        ForwardDiff.seed!(xdual, x, i)
+        seed_zero_partials!(xdual, x, i)
     end
 
     # handle the last chunk
@@ -111,8 +124,8 @@ end
 function threaded_jacobian!(f::F, Δx::AbstractArray, x::AbstractArray, ::ForwardDiff.Chunk{C}, check = Val{false}()) where {F,C}
     N = length(x)
     d = cld_fast(N, C)
-    batch((d,min(d,Threads.nthreads())), Δx, x) do Δxx,start,stop
-        evaluate_jacobian_chunks!(f, Δxx, start, stop, ForwardDiff.Chunk{C}(), check)
+    batch((d,min(d,Threads.nthreads())), Callable{F}(f), check, Δx, x) do (cf, check, Δx, x), start, stop
+        evaluate_jacobian_chunks!(cf.f, (Δx, x), start, stop, ForwardDiff.Chunk{C}(), check)
     end
     return Δx
 end
@@ -132,7 +145,7 @@ function evaluate_f_and_jacobian_chunks!(f!::F, (y,Δx,x), start, stop, ::Forwar
 
     # seed work arrays
     ydual, xdual = cfg.duals
-    ForwardDiff.seed!(xdual, x)
+    seed_zero_partials!(xdual, x)
     seeds = cfg.seeds
     Δx_reshaped = ForwardDiff.reshape_jacobian(Δx, ydual, xdual)
 
@@ -143,11 +156,11 @@ function evaluate_f_and_jacobian_chunks!(f!::F, (y,Δx,x), start, stop, ::Forwar
         ForwardDiff.seed!(xdual, x, i, seeds)
 
         # compute ydual
-        f!(ForwardDiff.seed!(ydual, y), xdual)
+        f!(seed_zero_partials!(ydual, y), xdual)
 
         # extract part of the Jacobian
         ForwardDiff.extract_jacobian_chunk!(TagType, Δx_reshaped, ydual, i, C)
-        ForwardDiff.seed!(xdual, x, i)
+        seed_zero_partials!(xdual, x, i)
     end
 
     # handle the last chunk
@@ -159,7 +172,7 @@ function evaluate_f_and_jacobian_chunks!(f!::F, (y,Δx,x), start, stop, ::Forwar
         ForwardDiff.seed!(xdual, x, lastchunkindex, seeds, lastchunksize)
 
         # compute ydual
-        f!(ForwardDiff.seed!(ydual, y), xdual)
+        f!(seed_zero_partials!(ydual, y), xdual)
 
         # extract part of the Jacobian
         ForwardDiff.extract_jacobian_chunk!(TagType, Δx_reshaped, ydual, lastchunkindex, lastchunksize)
@@ -170,8 +183,8 @@ end
 function threaded_jacobian!(f!::F, y::AbstractArray, Δx::AbstractArray, x::AbstractArray, ::ForwardDiff.Chunk{C},check = Val{false}()) where {F,C}
     N = length(x)
     d = cld_fast(N, C)
-    batch((d,min(d,Threads.nthreads())), y, Δx, x) do yΔxx,start,stop
-        evaluate_f_and_jacobian_chunks!(f!, yΔxx, start, stop, ForwardDiff.Chunk{C}(), check)
+    batch((d,min(d,Threads.nthreads())), Callable{F}(f!), check, y, Δx, x) do (cf, check, y, Δx, x), start, stop
+        evaluate_f_and_jacobian_chunks!(cf.f, (y, Δx, x), start, stop, ForwardDiff.Chunk{C}(), check)
     end
     Δx
 end
